@@ -11,6 +11,9 @@ use crate::traefik::Traefik;
 /// Where Traefik's configuration directory is shared, in the adapter's container.
 pub const ADDRESS: &str = "/traefik";
 
+/// Where Traefik answers HTTP, by its service id and the port it listens on.
+pub const SERVING: &str = "http://traefik:8080";
+
 /// The upstream this adapter fronts, as its project names itself.
 pub const UPSTREAM: &str = "Traefik";
 
@@ -33,7 +36,7 @@ pub fn about() -> About {
 }
 
 /// The contract, served from `traefik` under `key`, ready while Traefik's configuration
-/// directory is there to write.
+/// directory is there to write and Traefik answers.
 #[must_use]
 pub fn kit(key: String, traefik: Arc<Traefik>) -> Kit {
     let asked = Arc::clone(&traefik);

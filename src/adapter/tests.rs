@@ -8,6 +8,7 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::{about, kit, DIGEST, RELEASE, UPSTREAM};
+use crate::traefik::tests::serving;
 use crate::traefik::Traefik;
 
 fn a_key() -> String {
@@ -57,7 +58,7 @@ fn it_says_it_speaks_proxy_front_for_the_traefik_its_recordings_were_taken_from(
 #[tokio::test]
 async fn it_names_itself_under_the_key_and_to_nobody_else() {
     let directory = Directory::new("about");
-    let traefik = Arc::new(Traefik::at(&directory.0));
+    let traefik = Arc::new(Traefik::at(&directory.0, serving(Some(200))));
 
     let (status, body) = answered(
         Arc::clone(&traefik),
@@ -92,9 +93,9 @@ impl Drop for Directory {
 }
 
 #[tokio::test]
-async fn it_is_ready_while_traefiks_configuration_directory_is_there() {
+async fn it_is_ready_while_traefiks_configuration_directory_is_there_and_traefik_answers() {
     let directory = Directory::new("ready");
-    let traefik = Arc::new(Traefik::at(&directory.0));
+    let traefik = Arc::new(Traefik::at(&directory.0, serving(Some(200))));
     let (_, before) = answered(
         Arc::clone(&traefik),
         "GET",
@@ -115,7 +116,7 @@ async fn it_is_ready_while_traefiks_configuration_directory_is_there() {
 async fn a_table_applied_over_the_contract_is_written_as_traefiks_dynamic_configuration() {
     let directory = Directory::new("apply");
     assert!(std::fs::create_dir_all(&directory.0).is_ok());
-    let traefik = Arc::new(Traefik::at(&directory.0));
+    let traefik = Arc::new(Traefik::at(&directory.0, serving(Some(200))));
     let table = json!({"table": {"tls": "automatic", "routes": [
         {"name": "watch.home.example", "host": "door", "port": 8096}
     ]}});
@@ -144,4 +145,15 @@ async fn a_table_applied_over_the_contract_is_written_as_traefiks_dynamic_config
             .and_then(toml::Value::as_str),
         Some("Host(`watch.home.example`)")
     );
+}
+
+#[tokio::test]
+async fn it_is_not_ready_while_traefik_does_not_answer() {
+    let directory = Directory::new("unanswered");
+    assert!(std::fs::create_dir_all(&directory.0).is_ok());
+    let traefik = Arc::new(Traefik::at(&directory.0, serving(None)));
+
+    let (_, said) = answered(traefik, "GET", &ready_path(), Some(&a_key()), "").await;
+
+    assert_eq!(said, b"false");
 }

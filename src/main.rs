@@ -3,9 +3,11 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::settings::{asked, Asked, Settings};
+use lemonfiber_adapter_kit::web::Web;
 use lemonfiber_contract::adapter::about_path;
-use traefik_adapter::traefik::Traefik;
+use traefik_adapter::traefik::{Traefik, SERVICE};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -29,7 +31,11 @@ async fn serve(settings: &Settings) -> Result<(), String> {
     if key.is_empty() {
         return Err("the plugin's key is empty".to_owned());
     }
-    let traefik = Traefik::at(std::path::Path::new(&settings.upstream));
+    let web = Web::new().map_err(|why| format!("no client could be built: {why}"))?;
+    let traefik = Traefik::at(
+        std::path::Path::new(&settings.upstream),
+        Endpoint::new(Arc::new(web), traefik_adapter::adapter::SERVING, SERVICE),
+    );
     let listener = tokio::net::TcpListener::bind(&settings.listen)
         .await
         .map_err(|why| format!("{} could not be listened on: {why}", settings.listen))?;
