@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use lemonfiber_adapter_kit::endpoint::Endpoint;
+use lemonfiber_ports::http::{Http, Request, Response, Unreachable};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Route, Routing, Tls};
 
 use super::config::{self, DYNAMIC, TABLE};
-use super::Traefik;
+use super::{Traefik, HEALTH, SERVICE};
+use crate::adapter::SERVING;
 
 struct Directory(PathBuf);
 
@@ -37,8 +41,44 @@ fn table() -> Routing {
     }
 }
 
+/// Traefik answering what its health check asks with `status`, or reached by nothing where
+/// there is none.
+struct Serving(Option<u16>);
+
+#[async_trait::async_trait]
+impl Http for Serving {
+    async fn send(&self, request: &Request) -> Result<Response, Unreachable> {
+        match self.0 {
+            Some(status) if request.url == format!("{SERVING}{HEALTH}") => Ok(Response {
+                status,
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+            _ => Err(Unreachable::once(&request.url, "connection refused")),
+        }
+    }
+}
+
+/// Where Traefik serves HTTP, answering its health check with `status` where there is one.
+pub(crate) fn serving(status: Option<u16>) -> Endpoint {
+    Endpoint::new(Arc::new(Serving(status)), SERVING, SERVICE)
+}
+
 fn traefik(directory: &Path) -> Traefik {
-    Traefik::at(directory)
+    Traefik::at(directory, serving(Some(200)))
+}
+
+#[tokio::test]
+async fn it_answers_only_while_its_directory_is_there_and_traefik_answers_with_a_success() {
+    let directory = Directory::new("answering");
+
+    assert!(traefik(&directory.0).answers().await);
+    assert!(
+        !Traefik::at(&directory.0, serving(Some(503)))
+            .answers()
+            .await
+    );
+    assert!(!Traefik::at(&directory.0, serving(None)).answers().await);
 }
 
 fn configuration(directory: &Directory) -> Option<serde_json::Value> {

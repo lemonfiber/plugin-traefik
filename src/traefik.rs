@@ -6,35 +6,50 @@ pub mod config;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_adapter_kit::shared::{Shared, SharedName, Unshared};
+use lemonfiber_ports::http::{Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
 use serde_json::Value;
 
 use self::config::{Refused, DYNAMIC, TABLE};
 
-const SERVICE: &str = "Traefik";
+/// What a failure names Traefik as.
+pub const SERVICE: &str = "Traefik";
+
+/// Where Traefik says it serves, which its health check asks.
+pub const HEALTH: &str = "/ping";
+
 const MODE: u32 = 0o644;
 
 /// One Traefik, told what to serve through its configuration directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Traefik {
     directory: PathBuf,
+    serving: Endpoint,
 }
 
 impl Traefik {
-    /// The Traefik whose configuration directory is shared at `directory`.
+    /// The Traefik whose configuration directory is shared at `directory`, serving HTTP at
+    /// `serving`.
     #[must_use]
-    pub fn at(directory: &Path) -> Self {
+    pub fn at(directory: &Path, serving: Endpoint) -> Self {
         Self {
             directory: directory.to_path_buf(),
+            serving,
         }
     }
 
-    /// Whether Traefik's configuration directory is there to write.
+    /// Whether Traefik's configuration directory is there to write and Traefik answers its ping
+    /// with a success.
     pub async fn answers(&self) -> bool {
-        tokio::fs::metadata(&self.directory)
+        let held = tokio::fs::metadata(&self.directory)
             .await
-            .is_ok_and(|held| held.is_dir())
+            .is_ok_and(|held| held.is_dir());
+        held && self
+            .serving
+            .send(&asked(&self.serving))
+            .await
+            .is_ok_and(|answer| answer.is_success())
     }
 
     async fn read(&self, file: &str) -> Result<Option<Vec<u8>>, Failure> {
@@ -70,6 +85,17 @@ impl Traefik {
             .ok()
             .and_then(|text| toml::from_str(&text).ok())
             .ok_or_else(|| refused("its configuration could not be read"))
+    }
+}
+
+/// A plain `GET` of its ping, which Traefik answers once it serves.
+fn asked(serving: &Endpoint) -> Request {
+    Request {
+        method: Method::Get,
+        url: serving.url(HEALTH),
+        headers: Vec::new(),
+        body: None,
+        pinned: None,
     }
 }
 
@@ -151,4 +177,4 @@ fn unshared(why: Unshared) -> Failure {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
