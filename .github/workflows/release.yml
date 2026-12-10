@@ -19,6 +19,6 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: lemonfiber/spec/.github/workflows/adapter-release.yml@84c664ecf225c3f262d9ae160dee828925238574 # v1.0.195
+    uses: lemonfiber/spec/.github/workflows/adapter-release.yml@6a2d5722d9f4df69014d779603092440bb9d3b66 # v1.0.196
     secrets:
       RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY }}
