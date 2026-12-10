@@ -8,7 +8,7 @@ description = "Friendly hostnames instead of ports"
 without_it  = "Use localhost:8989 and friends"
 upstream    = "https://github.com/traefik/traefik"
 license     = "MIT"
-forms       = ["proxy"]
+forms       = ["library", "full", "proxy"]
 
 [[service]]
 id          = "traefik"

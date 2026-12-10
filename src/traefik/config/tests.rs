@@ -1,13 +1,14 @@
 use lemonfiber_ports::service::{Route, Routing, Tls};
 use serde_json::json;
 
-use super::{rendered, Refused};
+use super::{rendered, started, Refused};
 
 fn route(name: &str, host: &str, port: u16) -> Route {
     Route {
         name: name.to_owned(),
         host: host.to_owned(),
         port,
+        lan: None,
     }
 }
 
@@ -283,4 +284,106 @@ fn whatever_is_accepted_holds_no_character_a_rule_or_matcher_needs() {
         }
     }
     assert!(accepted > 0);
+}
+
+fn answered_on(lan: u16, route: Route) -> Route {
+    Route {
+        lan: Some(lan),
+        ..route
+    }
+}
+
+fn shipped() -> serde_json::Value {
+    toml::from_str(include_str!("../../../config/traefik/traefik.toml")).unwrap_or_default()
+}
+
+#[test]
+fn a_route_answered_on_a_port_is_a_plain_router_on_that_ports_entry_point_to_its_own_service() {
+    let routing = Routing {
+        tls: Tls::Automatic,
+        routes: vec![
+            route("watch.home.example", "door", 8096),
+            answered_on(5055, route("requests.home.example", "seerr", 5055)),
+        ],
+    };
+    let config = rendered(&routing).unwrap_or_default();
+
+    assert_eq!(
+        config.pointer("/http/routers/lan-5055"),
+        Some(&json!({
+            "rule": "PathPrefix(`/`)",
+            "entryPoints": ["lan-5055"],
+            "service": "route-1",
+        }))
+    );
+    assert_eq!(
+        config.pointer("/http/routers/route-1/rule"),
+        Some(&json!("Host(`requests.home.example`)"))
+    );
+}
+
+#[test]
+fn each_port_a_route_is_answered_on_is_an_entry_point_beside_traefiks_own() {
+    let routing = Routing {
+        tls: Tls::Automatic,
+        routes: vec![answered_on(
+            5055,
+            route("requests.home.example", "seerr", 5055),
+        )],
+    };
+    let started = started(&shipped(), &routing).unwrap_or_default();
+
+    assert_eq!(
+        started.pointer("/entryPoints/lan-5055"),
+        Some(&json!({ "address": ":5055" }))
+    );
+    assert_eq!(
+        started.pointer("/entryPoints/websecure"),
+        shipped().pointer("/entryPoints/websecure")
+    );
+    assert_eq!(
+        started.pointer("/providers"),
+        shipped().pointer("/providers")
+    );
+}
+
+#[test]
+fn an_entry_point_for_a_port_no_route_answers_on_any_more_is_taken_away() {
+    let routing = Routing {
+        tls: Tls::Automatic,
+        routes: vec![answered_on(
+            5055,
+            route("requests.home.example", "seerr", 5055),
+        )],
+    };
+    let once = started(&shipped(), &routing).unwrap_or_default();
+
+    assert_eq!(started(&once, &table(Tls::Automatic)).ok(), Some(shipped()));
+}
+
+#[test]
+fn a_port_two_routes_or_traefiks_own_entry_points_answer_on_is_refused() {
+    for (first, second, refused) in [(5055, 5055, 5055), (5055, 8080, 8080), (8443, 5056, 8443)] {
+        let routing = Routing {
+            tls: Tls::Automatic,
+            routes: vec![
+                answered_on(first, route("requests.home.example", "seerr", 5055)),
+                answered_on(second, route("watch.home.example", "door", 8096)),
+            ],
+        };
+        assert_eq!(started(&shipped(), &routing), Err(Refused::Shared(refused)));
+    }
+}
+
+#[test]
+fn a_route_answered_on_port_zero_is_refused() {
+    let routing = Routing {
+        tls: Tls::Automatic,
+        routes: vec![answered_on(
+            0,
+            route("requests.home.example", "seerr", 5055),
+        )],
+    };
+
+    assert_eq!(rendered(&routing), Err(Refused::Unported(0)));
 }

@@ -5,7 +5,7 @@ use lemonfiber_adapter_kit::endpoint::Endpoint;
 use lemonfiber_ports::http::{Http, Request, Response, Unreachable};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Route, Routing, Tls};
 
-use super::config::{self, DYNAMIC, TABLE};
+use super::config::{self, DYNAMIC, STARTING, TABLE};
 use super::{Traefik, HEALTH, SERVICE};
 use crate::adapter::SERVING;
 
@@ -37,6 +37,7 @@ fn table() -> Routing {
             name: "watch.home.example".to_owned(),
             host: "door".to_owned(),
             port: 8096,
+            lan: None,
         }],
     }
 }
@@ -62,6 +63,21 @@ impl Http for Serving {
 /// Where Traefik serves HTTP, answering its health check with `status` where there is one.
 pub(crate) fn serving(status: Option<u16>) -> Endpoint {
     Endpoint::new(Arc::new(Serving(status)), SERVING, SERVICE)
+}
+
+/// The starting configuration the plugin ships.
+const SHIPPED: &str = include_str!("../../config/traefik/traefik.toml");
+
+fn answered_on(lan: u16) -> Routing {
+    let mut answered = table();
+    for route in &mut answered.routes {
+        route.lan = Some(lan);
+    }
+    answered
+}
+
+fn starting(directory: &Directory) -> Option<serde_json::Value> {
+    toml::from_str(&directory.file(STARTING)).ok()
 }
 
 fn traefik(directory: &Path) -> Traefik {
@@ -165,6 +181,7 @@ async fn a_reload_of_a_table_no_configuration_could_carry_writes_nothing() {
         name: "*.home.example".to_owned(),
         host: "door".to_owned(),
         port: 8096,
+        lan: None,
     }];
     let _ = std::fs::write(
         directory.0.join(TABLE),
@@ -187,6 +204,7 @@ async fn a_route_carrying_a_directive_is_refused_before_anything_is_written() {
         name: "a`) || PathPrefix(`/".to_owned(),
         host: "door".to_owned(),
         port: 8096,
+        lan: None,
     }];
 
     assert!(matches!(
@@ -272,6 +290,7 @@ async fn every_refusal_of_a_table_says_what_it_refused() {
         name: name.to_owned(),
         host: host.to_owned(),
         port,
+        lan: None,
     };
     let mut twice = table();
     twice.routes.push(route("WATCH.home.example", "door", 8097));
@@ -284,8 +303,23 @@ async fn every_refusal_of_a_table_says_what_it_refused() {
         certificate: "../../etc/shadow".to_owned(),
         key: "key.pem".to_owned(),
     };
+    let _ = std::fs::write(directory.0.join(STARTING), SHIPPED);
+    let shared = answered_on(8443);
+    let unstarted = answered_on(5055);
+    let unstarted_directory = Directory::new("refusals-unstarted");
 
+    let refused = Traefik::at(&unstarted_directory.0, serving(Some(200)))
+        .apply(&unstarted)
+        .await;
+    assert!(
+        matches!(&refused, Err(Failure::Refused { detail, .. }) if detail.contains("starting configuration is not there")),
+        "{refused:?}"
+    );
     for (asked, said) in [
+        (
+            shared,
+            "a port two routes, or a route and Traefik's own, answer on",
+        ),
         (twice, "the name of two routes"),
         (unhosted, "not a DNS name or an IPv4 address"),
         (unported, "not a port a service answers on"),
@@ -308,6 +342,7 @@ async fn a_table_written_by_hand_that_no_configuration_could_carry_is_refused() 
         name: "*.home.example".to_owned(),
         host: "door".to_owned(),
         port: 8096,
+        lan: None,
     }];
     let _ = std::fs::write(
         directory.0.join(TABLE),
@@ -335,4 +370,62 @@ async fn a_configuration_that_is_not_toml_is_refused() {
         matches!(&refused, Err(Failure::Refused { detail, .. }) if detail.contains("could not be read")),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn a_route_answered_on_a_port_adds_its_entry_point_to_the_starting_configuration_in_force_once_traefik_starts(
+) {
+    let directory = Directory::new("lan");
+    let _ = std::fs::write(directory.0.join(STARTING), SHIPPED);
+    let traefik = traefik(&directory.0);
+    let shipped: serde_json::Value = toml::from_str(SHIPPED).unwrap_or_default();
+
+    assert!(matches!(
+        traefik.apply(&answered_on(5055)).await,
+        Ok(Applied::OnRestart)
+    ));
+
+    assert_eq!(
+        starting(&directory),
+        config::started(&shipped, &answered_on(5055)).ok()
+    );
+    assert_eq!(traefik.routing().await.ok(), Some(answered_on(5055)));
+    assert!(matches!(
+        traefik.apply(&answered_on(5055)).await,
+        Ok(Applied::Now)
+    ));
+    assert!(matches!(traefik.reload().await, Ok(Applied::Now)));
+    assert!(matches!(
+        traefik.apply(&table()).await,
+        Ok(Applied::OnRestart)
+    ));
+    assert_eq!(starting(&directory), Some(shipped));
+}
+
+#[tokio::test]
+async fn a_starting_configuration_that_lost_a_tables_port_is_refused_until_a_reload_writes_it_again(
+) {
+    let directory = Directory::new("lan-edited");
+    let _ = std::fs::write(directory.0.join(STARTING), SHIPPED);
+    let traefik = traefik(&directory.0);
+    assert!(traefik.apply(&answered_on(5055)).await.is_ok());
+    let _ = std::fs::write(directory.0.join(STARTING), SHIPPED);
+
+    assert!(matches!(
+        traefik.routing().await,
+        Err(Failure::Refused { detail, .. }) if detail.contains("does not answer the table's ports")
+    ));
+    assert!(matches!(traefik.reload().await, Ok(Applied::OnRestart)));
+    assert_eq!(traefik.routing().await.ok(), Some(answered_on(5055)));
+}
+
+#[tokio::test]
+async fn a_starting_configuration_that_is_not_toml_is_refused() {
+    let directory = Directory::new("lan-unreadable");
+    let _ = std::fs::write(directory.0.join(STARTING), "[entryPoints");
+
+    assert!(matches!(
+        traefik(&directory.0).apply(&answered_on(5055)).await,
+        Err(Failure::Refused { detail, .. }) if detail.contains("starting configuration could not be read")
+    ));
 }

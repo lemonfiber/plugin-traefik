@@ -24,6 +24,9 @@ pub const OWN: [&str; 3] = [STARTING, DYNAMIC, TABLE];
 /// The HTTPS entry point every route answers on.
 pub const ENTRY_POINT: &str = "websecure";
 
+/// What the entry point a route is answered on by no name is called, before its port.
+const LAN: &str = "lan-";
+
 const ROUTE: &str = "route";
 const STORE: &str = "default";
 const LONGEST_NAME: usize = 253;
@@ -44,6 +47,9 @@ pub enum Refused {
     Unhosted(String),
     /// A port that no service answers on.
     Unported(u16),
+    /// A port two routes answer on by no name, or one an entry point of Traefik's own
+    /// answers on.
+    Shared(u16),
 }
 
 /// The dynamic configuration Traefik serves `table` from.
@@ -58,11 +64,22 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
             return Err(Refused::Twice(route.name.clone()));
         }
     }
+    lan_ports(table)?;
     let mut routers = Map::new();
     let mut services = Map::new();
     for (place, one) in table.routes.iter().enumerate() {
         let id = format!("{ROUTE}-{place}");
         let (router, service) = route(one, &id)?;
+        if let Some(port) = one.lan {
+            routers.insert(
+                format!("{LAN}{port}"),
+                json!({
+                    "rule": "PathPrefix(`/`)",
+                    "entryPoints": [format!("{LAN}{port}")],
+                    "service": id,
+                }),
+            );
+        }
         routers.insert(id.clone(), router);
         services.insert(id, service);
     }
@@ -83,6 +100,59 @@ pub fn rendered(table: &Routing) -> Result<Value, Refused> {
         );
     }
     Ok(Value::Object(configuration))
+}
+
+/// `starting`, Traefik's starting configuration, with an entry point for each port `table`
+/// answers a route on by no name in place of those it had, and every other entry point as
+/// it was.
+///
+/// # Errors
+///
+/// [`Refused`] where a port is one no service answers on, or two routes or an entry point
+/// of Traefik's own answer on.
+pub fn started(starting: &Value, table: &Routing) -> Result<Value, Refused> {
+    let mut started = starting.clone();
+    let mut entry_points: Map<String, Value> = starting
+        .get("entryPoints")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !name.starts_with(LAN))
+        .map(|(name, point)| (name.clone(), point.clone()))
+        .collect();
+    let own: Vec<String> = entry_points
+        .values()
+        .filter_map(|point| point.get("address").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    for port in lan_ports(table)? {
+        if own.contains(&format!(":{port}")) {
+            return Err(Refused::Shared(port));
+        }
+        entry_points.insert(
+            format!("{LAN}{port}"),
+            json!({ "address": format!(":{port}") }),
+        );
+    }
+    if let Some(fields) = started.as_object_mut() {
+        fields.insert("entryPoints".to_owned(), Value::Object(entry_points));
+    }
+    Ok(started)
+}
+
+/// Every port `table` answers a route on by no name, each held to answering one route.
+fn lan_ports(table: &Routing) -> Result<Vec<u16>, Refused> {
+    let mut ports = Vec::new();
+    for port in table.routes.iter().filter_map(|route| route.lan) {
+        if port == 0 {
+            return Err(Refused::Unported(port));
+        }
+        if ports.contains(&port) {
+            return Err(Refused::Shared(port));
+        }
+        ports.push(port);
+    }
+    Ok(ports)
 }
 
 fn route(route: &Route, id: &str) -> Result<(Value, Value), Refused> {

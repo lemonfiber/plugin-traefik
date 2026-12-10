@@ -19,8 +19,12 @@ the image `ghcr.io/lemonfiber/traefik-adapter`, published from every commit on
 `main` and from each tag the release train cuts. It writes the routes and
 certificates the core hands it as `dynamic.toml` into Traefik's configuration
 directory, which it shares and Traefik only reads. Traefik's file provider
-watches that file and serves what it says at once, with no restart. Traefik's
-API and dashboard are off. On plain HTTP it answers `/ping`, which its health
+watches that file and serves what it says at once, with no restart. A route the
+core names a `lan` port for is also served on that port by no name, over plain
+HTTP, which is how the household reaches a service declaring egress: an entry
+point is part of the starting configuration, so the adapter writes its entry
+point into `traefik.toml` beside the shipped ones and the core restarts Traefik
+to take it up. Traefik's API and dashboard are off. On plain HTTP it answers `/ping`, which its health
 check asks, and sends everything else to HTTPS. It checks for no new release and
 sends no usage data.
 
