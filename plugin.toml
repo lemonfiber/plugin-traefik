@@ -3,7 +3,7 @@ schema_version = 1
 [plugin]
 id          = "traefik"
 name        = "Traefik"
-version     = "0.18.0"
+version     = "0.19.0"
 description = "Friendly hostnames instead of ports"
 without_it  = "Use localhost:8989 and friends"
 upstream    = "https://github.com/traefik/traefik"
