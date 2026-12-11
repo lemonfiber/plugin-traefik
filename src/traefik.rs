@@ -1,5 +1,6 @@
 //! Traefik, told the routing table it serves through the dynamic configuration its file
-//! provider watches, which it takes up without a restart.
+//! provider watches, which it takes up without a restart, and the ports it answers a route
+//! on by no name through its starting configuration, which it takes up when it starts.
 
 pub mod config;
 
@@ -12,7 +13,7 @@ use lemonfiber_ports::http::{Method, Request};
 use lemonfiber_ports::service::{Applied, Failure, Proxying, Routing, Tls};
 use serde_json::Value;
 
-use self::config::{Refused, DYNAMIC, TABLE};
+use self::config::{Refused, DYNAMIC, STARTING, TABLE};
 
 /// What a failure names Traefik as.
 pub const SERVICE: &str = "Traefik";
@@ -86,6 +87,34 @@ impl Traefik {
             .and_then(|text| toml::from_str(&text).ok())
             .ok_or_else(|| refused("its configuration could not be read"))
     }
+
+    /// The starting configuration answering `table`'s ports, where it is not the one
+    /// written: nothing where there is none and the table answers no route on a port.
+    async fn starting(&self, table: &Routing) -> Result<Option<Value>, Failure> {
+        let Some(bytes) = self.read(STARTING).await? else {
+            return if table.routes.iter().any(|route| route.lan.is_some()) {
+                Err(refused("its starting configuration is not there"))
+            } else {
+                Ok(None)
+            };
+        };
+        let starting: Value = String::from_utf8(bytes)
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .ok_or_else(|| refused("its starting configuration could not be read"))?;
+        let started = config::started(&starting, table).map_err(|why| refused(&said(&why)))?;
+        Ok((started != starting).then_some(started))
+    }
+
+    /// Write `started` as the starting configuration where there is one to write, saying
+    /// whether Traefik takes the table up at once or once it starts again.
+    async fn start(&self, started: Option<Value>) -> Result<Applied, Failure> {
+        let Some(started) = started else {
+            return Ok(Applied::Now);
+        };
+        self.put(STARTING, serialized(&started)).await?;
+        Ok(Applied::OnRestart)
+    }
 }
 
 /// A plain `GET` of its ping, which Traefik answers once it serves.
@@ -96,6 +125,7 @@ fn asked(serving: &Endpoint) -> Request {
         headers: Vec::new(),
         body: None,
         pinned: None,
+        deadline: None,
     }
 }
 
@@ -103,11 +133,13 @@ fn asked(serving: &Endpoint) -> Request {
 impl Proxying for Traefik {
     async fn apply(&self, table: &Routing) -> Result<Applied, Failure> {
         let configuration = rendered(table)?;
+        let started = self.starting(table).await?;
         self.put(TABLE, serde_json::to_vec(table).unwrap_or_default())
             .await?;
         self.put(DYNAMIC, serialized(&configuration)).await?;
+        let applied = self.start(started).await?;
         if &self.routing().await? == table {
-            Ok(Applied::Now)
+            Ok(applied)
         } else {
             Err(refused("the table written reads back as another"))
         }
@@ -121,6 +153,11 @@ impl Proxying for Traefik {
             });
         };
         let rendered = rendered(&table)?;
+        if self.starting(&table).await?.is_some() {
+            return Err(refused(
+                "its starting configuration does not answer the table's ports",
+            ));
+        }
         if self.configuration().await? == rendered {
             Ok(table)
         } else {
@@ -131,10 +168,14 @@ impl Proxying for Traefik {
     }
 
     async fn reload(&self) -> Result<Applied, Failure> {
+        let mut applied = Applied::Now;
         if let Some(table) = self.written().await? {
-            self.put(DYNAMIC, serialized(&rendered(&table)?)).await?;
+            let configuration = rendered(&table)?;
+            let started = self.starting(&table).await?;
+            self.put(DYNAMIC, serialized(&configuration)).await?;
+            applied = self.start(started).await?;
         }
-        self.routing().await.map(|_| Applied::Now)
+        self.routing().await.map(|_| applied)
     }
 }
 
@@ -157,6 +198,9 @@ fn said(why: &Refused) -> String {
         Refused::Twice(name) => format!("{name:?} is the name of two routes"),
         Refused::Unhosted(host) => format!("{host:?} is not a DNS name or an IPv4 address"),
         Refused::Unported(port) => format!("{port} is not a port a service answers on"),
+        Refused::Shared(port) => {
+            format!("{port} is a port two routes, or a route and Traefik's own, answer on")
+        }
     }
 }
 

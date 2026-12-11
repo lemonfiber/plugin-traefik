@@ -7,7 +7,7 @@
     "headers": {"content-type": "application/json"},
     "json": {
       "routes": [
-        {"host": "conformance-upstream", "name": "conformance.home.local", "port": 80}
+        {"host": "conformance-upstream", "lan": 5055, "name": "conformance.home.local", "port": 80}
       ],
       "tls": "automatic"
     }

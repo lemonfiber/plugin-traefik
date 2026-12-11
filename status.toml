@@ -16,4 +16,6 @@ requirement = [
   { id = "F14-R15", state = "partial", evidence = ["Cargo.toml", "Dockerfile", ".github/workflows/release.yml"] },
   { id = "F14-R27", state = "partial", evidence = ["Dockerfile", ".github/workflows/adapter.yml", "recordings/traefik/holds-no-privilege.json"] },
   { id = "F14-R31", state = "partial", evidence = ["plugin.toml", "config/traefik/traefik.toml", "src/traefik.rs", "src/traefik/config.rs"] },
+  { id = "ARCH-R520", state = "partial", evidence = ["src/traefik/config.rs", "src/traefik/tests.rs::a_route_answered_on_a_port_adds_its_entry_point_to_the_starting_configuration_in_force_once_traefik_starts", "src/traefik/config/tests.rs::a_route_answered_on_a_port_is_a_plain_router_on_that_ports_entry_point_to_its_own_service"] },
+  { id = "B1-R22", state = "partial", evidence = ["plugin.toml"] },
 ]
